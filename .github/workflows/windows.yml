@@ -1,0 +1,41 @@
+name: Check a Windows Job
+on:
+  workflow_dispatch:
+permissions: {}
+jobs:
+  verify:
+    if: github.event.repository.private == false && github.ref == 'refs/heads/main' && github.repository == 'M3ND031R4/windows-job-verifier'
+    runs-on: windows-2025
+    timeout-minutes: 14
+    steps:
+      - name: Read the exact public revision
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          git init --quiet .
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          git fetch --no-tags --depth=1 https://github.com/M3ND031R4/windows-job-verifier.git $env:GITHUB_SHA
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          git -c core.autocrlf=false checkout --detach --quiet FETCH_HEAD
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          if ((git rev-parse HEAD) -cne $env:GITHUB_SHA) { throw 'Different revision' }
+          Write-Host "REVISION $env:GITHUB_SHA IMAGE $env:ImageOS $env:ImageVersion"
+          python -I -B -X utf8 check.py --test
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+      - name: Prepare Ubuntu on the hosted runner
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $env:WSL_UTF8 = '1'
+          wsl.exe --version
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          wsl.exe --install --distribution Ubuntu-24.04 --no-launch --web-download
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          wsl.exe --list --verbose
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+      - name: Validate one unprivileged Windows Job
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          python -I -B -X utf8 integration.py
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
