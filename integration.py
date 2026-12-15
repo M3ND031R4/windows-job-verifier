@@ -74,7 +74,8 @@ def run(args, *, inp=None, timeout=60, pending=False):
         hints = scan(result.stderr + b"\n" + result.stdout)
         if pending:
             return None
-        report("COMMAND_FAILED", program=Path(args[0]).name, code=result.returncode, terms=hints)
+        report("COMMAND_FAILED", program=Path(args[0]).name, code=result.returncode, terms=hints,
+               public_codes=sorted(set(re.findall(r'\b(?:0x[0-9a-fA-F]{5,12}|[45][0-9]{2}|E[A-Z]{3,14})\b', result.stderr.decode(errors='replace'))))[:6])
         raise RuntimeError("command failed")
     return result.stdout
 
@@ -143,15 +144,22 @@ def install():
     report("KUBELET", version=version)
 
 
+def network_id(obj):
+    require(isinstance(obj, dict), "expected one NAT network")
+    props = {k.casefold():v for k,v in obj.items()}
+    require(len(props)==len(obj) and str(props.get("name")).lower()=="nat" and
+            str(props.get("type")).lower()=="nat" and re.fullmatch(
+                r"[a-fA-F0-9]{8}(?:-[a-fA-F0-9]{4}){3}-[a-fA-F0-9]{12}", str(props.get("id"))),
+            "expected unique NAT with GUID")
+    return dict(Name=props["name"], Type=props["type"], Id=props["id"])
+
+
 def hns():
     query = ('Get-HnsNetwork -ErrorAction Stop | Where-Object { $_.Type -eq "NAT" -and $_.Name -eq "nat" } '
              '| Select-Object Name,Id,Type | ConvertTo-Json -Compress')
     value = run(["powershell.exe", "-NoProfile", "-NonInteractive", "-Command", query])
     require(value.strip(), "existing HNS nat network required")
-    obj = json.loads(value)
-    require(isinstance(obj, dict) and obj["Name"].lower()=="nat" and obj["Type"].lower()=="nat"
-            and obj["Id"], "unique NAT required")
-    return obj
+    return network_id(json.loads(value))
 
 
 def cri(*args):
