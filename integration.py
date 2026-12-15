@@ -114,6 +114,7 @@ def waitfor(stage, fn, seconds):
 def install():
     for name, (url, wanted) in FILES.items():
         dest = work / name
+        report("DOWNLOAD",name=name)
         run(["curl.exe", "--fail", "--silent", "--show-error", "--location",
              "--proto", "=https", "--proto-redir", "=https", "--max-time", "120", "--output", dest, url], timeout=130)
         with dest.open("rb") as src:
@@ -144,6 +145,23 @@ def install():
     report("KUBELET", version=version)
 
 
+def prepare_host():
+    # Only the stock engine on the disposable runner can supply its default NAT.
+    # Do not create a network, change service settings, publish ports or add rules.
+    script = ("$ErrorActionPreference='Stop'; $s=Get-Service -Name docker; "
+              "if ($s.Status -eq 'Stopped') { Start-Service -Name docker }; "
+              "$s.WaitForStatus('Running',[TimeSpan]::FromSeconds(45)); "
+              "(Get-Service -Name docker).Status.ToString()")
+    state = run(["powershell.exe","-NoProfile","-NonInteractive","-Command",script],timeout=55)
+    require(state.decode().strip().endswith("Running"), "stock engine status")
+    engine = ["docker.exe", "--host", "npipe:////./pipe/docker_engine"]
+    platform = waitfor("stock engine", lambda:run([*engine, "info", "--format", "{{.OSType}}"],
+                                                pending=True, timeout=15), 40)
+    require(platform.strip() == b"windows", "expected Windows engine")
+    drivers = run([*engine, "network", "ls", "--format", "{{.Driver}}"]).decode().split()
+    report("ENGINE_NETWORKS", nat=drivers.count("nat"), total=len(drivers))
+
+
 def network_id(obj):
     require(isinstance(obj, dict), "expected one NAT network")
     props = {k.casefold():v for k,v in obj.items()}
@@ -158,7 +176,8 @@ def hns():
     query = ('Get-HnsNetwork -ErrorAction Stop | Where-Object { $_.Type -eq "NAT" -and $_.Name -eq "nat" } '
              '| Select-Object Name,Id,Type | ConvertTo-Json -Compress')
     value = run(["powershell.exe", "-NoProfile", "-NonInteractive", "-Command", query])
-    require(value.strip(), "existing HNS nat network required")
+    if not value.strip():
+        return None
     return network_id(json.loads(value))
 
 
@@ -339,10 +358,12 @@ def main():
     work = Path(tempfile.mkdtemp(dir=os.environ["RUNNER_TEMP"], prefix="integer-"))
     phase = "network"
     try:
-        network = hns()
-        report("NETWORK", existing=True, type="NAT")
+        prepare_host()
         phase = "installation"
         install()
+        phase = "initial network"
+        network = waitfor("HNS nat", hns, 40)
+        report("NETWORK", existing=True, type="NAT")
         phase = "containerd"
         runtime(network)
         phase = "control plane"
